@@ -173,7 +173,7 @@
     "_priority": 0,
     "_fov": 45,
     "_fovAxis": 0,
-    "_orthoHeight": 500.9737827715356,
+    "_orthoHeight": 667,
     "_near": 1,
     "_far": 1000,
     "_color": {
@@ -335,7 +335,7 @@
     },
     "_enabled": true,
     "__prefab": null,
-    "_alignFlags": 0,
+    "_alignFlags": 45,
     "_target": null,
     "_left": 0,
     "_right": 0,
@@ -349,8 +349,8 @@
     "_isAbsBottom": true,
     "_isAbsHorizontalCenter": true,
     "_isAbsVerticalCenter": true,
-    "_originalWidth": 0,
-    "_originalHeight": 0,
+    "_originalWidth": 1280,
+    "_originalHeight": 720,
     "_alignMode": 2,
     "_lockFlags": 0,
     "_id": "54tG3COwNG1Yu06mU7pDzW"
