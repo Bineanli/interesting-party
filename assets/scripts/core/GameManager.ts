@@ -1,108 +1,135 @@
-import { _decorator, Color, Component, Graphics, Label, Node, tween, UITransform, Vec3 } from 'cc';
+import { _decorator, Color, Component, Graphics, Label, Node, Sprite, SpriteFrame, tween, UITransform, Vec3 } from 'cc';
 import { BOARD_TILES, TILE_STYLES } from '../board/boardConfig';
 import { computeRingPositions, GridPoint } from '../board/boardLayout';
 import { rollDie } from '../board/dice';
+import { DICE_FACE_SPRITES, loadUiSprites, UiSprites } from '../ui/uiSprites';
 
 const { ccclass } = _decorator;
 
 const GRID_SIDE = 7;
-const TILE_SIZE = 92;
-const TILE_GAP = 8;
+const TILE_SIZE = 94;
+const TILE_GAP = 6;
 const BOARD_CENTER_Y = 40;
-const STEP_SECONDS = 0.18;
-const DICE_SIZE = 180;
-const TOKEN_RADIUS = 24;
-
-/** Snapshot exposed on `globalThis.__party` so automation can verify game state without reading the canvas. */
-interface PartyDebugState {
-    tileIndex: number;
-    lastRoll: number;
-    rollCount: number;
-    moving: boolean;
-    lastEvent: string;
-}
-
-type PartyGlobal = typeof globalThis & { __party?: PartyDebugState };
+const STEP_SECONDS = 0.2;
+const DICE_SIZE = 132;
+const PAWN_SIZE = 64;
+const PAWN_OFFSET_Y = 14;
+const DICE_SPIN_FRAMES = 8;
+const DICE_SPIN_SECONDS = 0.06;
+const TEXT_DARK = new Color(74, 46, 26);
+const TEXT_LIGHT = Color.WHITE;
 
 /** Builds the single-player board, token and dice, and moves the token by dice rolls. */
 @ccclass('GameManager')
 export class GameManager extends Component {
+    private sprites!: UiSprites;
     private positions: GridPoint[] = [];
     private token!: Node;
-    private diceLabel!: Label;
+    private dice!: Sprite;
     private statusLabel!: Label;
-    private state: PartyDebugState = { tileIndex: 0, lastRoll: 0, rollCount: 0, moving: false, lastEvent: '' };
+    private tileIndex = 0;
+    private moving = false;
 
-    onLoad(): void {
+    start(): void {
+        void this.init();
+    }
+
+    private async init(): Promise<void> {
+        this.sprites = await loadUiSprites();
         this.positions = computeRingPositions(GRID_SIDE, TILE_SIZE, TILE_GAP);
         if (this.positions.length !== BOARD_TILES.length) {
             throw new Error(`Board config has ${BOARD_TILES.length} tiles but a ${GRID_SIDE}x${GRID_SIDE} ring has ${this.positions.length}`);
         }
 
-        this.createLabel(this.node, '趣味整蛊派对', 56, new Color(80, 50, 30), new Vec3(0, 560, 0));
+        const title = this.createLabel(this.node, '趣味整蛊派对', 64, TEXT_LIGHT, new Vec3(0, 540, 0));
+        title.isBold = true;
+        title.enableOutline = true;
+        title.outlineColor = new Color(196, 92, 40);
+        title.outlineWidth = 5;
+
         const board = this.createChild(this.node, 'Board', new Vec3(0, BOARD_CENTER_Y, 0));
+        const boardSize = GRID_SIDE * (TILE_SIZE + TILE_GAP) + 28;
+        this.drawRoundRect(board, boardSize, boardSize, 36, new Color(255, 255, 255, 150));
+
         BOARD_TILES.forEach((tile) => {
             const style = TILE_STYLES[tile.kind];
-            const tileNode = this.createChild(board, `Tile${tile.index}`, this.toVec3(this.positions[tile.index]));
-            this.drawRoundRect(tileNode, TILE_SIZE, TILE_SIZE, new Color(style.color[0], style.color[1], style.color[2]));
-            this.createLabel(tileNode, style.label, 22, new Color(60, 40, 30), new Vec3(0, 6, 0));
-            this.createLabel(tileNode, String(tile.index), 16, new Color(60, 40, 30, 160), new Vec3(0, -28, 0));
+            const tileNode = this.createChild(board, `Tile${tile.index}`, this.toVec3(this.positions[tile.index], 0));
+            const sprite = this.createSprite(tileNode, this.sprites.tile, TILE_SIZE, TILE_SIZE);
+            sprite.color = new Color(style.color[0], style.color[1], style.color[2]);
+            const name = this.createLabel(tileNode, style.label, 22, TEXT_DARK, new Vec3(0, 8, 0));
+            name.isBold = true;
+            this.createLabel(tileNode, String(tile.index), 16, new Color(74, 46, 26, 150), new Vec3(0, -26, 0));
         });
 
-        this.token = this.createChild(board, 'Token', this.toVec3(this.positions[0]));
-        const tokenGraphics = this.token.addComponent(Graphics);
-        tokenGraphics.fillColor = new Color(230, 70, 70);
-        tokenGraphics.strokeColor = Color.WHITE;
-        tokenGraphics.lineWidth = 4;
-        tokenGraphics.circle(0, 0, TOKEN_RADIUS);
-        tokenGraphics.fill();
-        tokenGraphics.stroke();
+        this.token = this.createChild(board, 'Token', this.toVec3(this.positions[0], PAWN_OFFSET_Y));
+        this.createSprite(this.token, this.sprites.pawn_red, PAWN_SIZE, PAWN_SIZE);
 
-        const dice = this.createChild(board, 'Dice', Vec3.ZERO.clone());
-        this.drawRoundRect(dice, DICE_SIZE, DICE_SIZE, Color.WHITE);
-        this.diceLabel = this.createLabel(dice, '?', 72, new Color(60, 40, 30), new Vec3(0, 16, 0));
-        this.createLabel(dice, '点击掷骰子', 24, new Color(120, 90, 70), new Vec3(0, -58, 0));
-        dice.on(Node.EventType.TOUCH_END, this.onDiceTapped, this);
+        const diceNode = this.createChild(board, 'Dice', new Vec3(0, 70, 0));
+        this.dice = this.createSprite(diceNode, this.sprites.dice6, DICE_SIZE, DICE_SIZE);
+        diceNode.on(Node.EventType.TOUCH_END, this.onRollTapped, this);
 
-        this.statusLabel = this.createLabel(this.node, '点击中间的骰子开始', 30, new Color(80, 50, 30), new Vec3(0, -350, 0));
-        this.publishState();
+        const button = this.createChild(board, 'RollButton', new Vec3(0, -100, 0));
+        this.createSprite(button, this.sprites.button_blue, 252, 84);
+        const buttonText = this.createLabel(button, '掷骰子', 34, TEXT_LIGHT, new Vec3(0, 4, 0));
+        buttonText.isBold = true;
+        button.on(Node.EventType.TOUCH_END, this.onRollTapped, this);
+
+        const statusPanel = this.createChild(this.node, 'StatusPanel', new Vec3(0, -384, 0));
+        this.drawRoundRect(statusPanel, 560, 72, 36, new Color(255, 255, 255, 200));
+        this.statusLabel = this.createLabel(statusPanel, '点击「掷骰子」开始', 30, TEXT_DARK, Vec3.ZERO.clone());
     }
 
-    private onDiceTapped(): void {
-        if (this.state.moving) return;
+    private onRollTapped(): void {
+        if (this.moving) return;
         void this.playTurn();
     }
 
     private async playTurn(): Promise<void> {
+        this.moving = true;
         const roll = rollDie(Math.random());
-        this.state = { ...this.state, lastRoll: roll, rollCount: this.state.rollCount + 1, moving: true };
-        this.diceLabel.string = String(roll);
+        await this.spinDice(roll);
         this.statusLabel.string = `掷出 ${roll} 点`;
-        this.publishState();
 
         for (let step = 1; step <= roll; step++) {
-            const nextIndex = (this.state.tileIndex + 1) % BOARD_TILES.length;
-            await this.moveTokenTo(this.positions[nextIndex]);
-            this.state = { ...this.state, tileIndex: nextIndex };
-            this.publishState();
+            this.tileIndex = (this.tileIndex + 1) % BOARD_TILES.length;
+            await this.hopTokenTo(this.positions[this.tileIndex]);
         }
 
-        const tile = BOARD_TILES[this.state.tileIndex];
-        const eventText = TILE_STYLES[tile.kind].eventText;
-        this.state = { ...this.state, moving: false, lastEvent: tile.kind };
-        this.statusLabel.string = `第 ${tile.index} 格：${eventText}`;
-        this.publishState();
+        const tile = BOARD_TILES[this.tileIndex];
+        this.statusLabel.string = `第 ${tile.index} 格：${TILE_STYLES[tile.kind].eventText}`;
+        this.moving = false;
         console.log('[party] tile event', JSON.stringify({ roll, tileIndex: tile.index, kind: tile.kind }));
     }
 
-    private moveTokenTo(point: GridPoint): Promise<void> {
+    private spinDice(finalFace: number): Promise<void> {
         return new Promise((resolve) => {
-            tween(this.token).to(STEP_SECONDS, { position: this.toVec3(point) }).call(() => resolve()).start();
+            let sequence = tween(this.dice.node);
+            for (let frame = 0; frame < DICE_SPIN_FRAMES; frame++) {
+                sequence = sequence.call(() => this.showDiceFace(rollDie(Math.random()))).delay(DICE_SPIN_SECONDS);
+            }
+            sequence
+                .call(() => this.showDiceFace(finalFace))
+                .to(0.08, { scale: new Vec3(1.15, 1.15, 1) })
+                .to(0.08, { scale: Vec3.ONE.clone() })
+                .call(() => resolve())
+                .start();
         });
     }
 
-    private publishState(): void {
-        (globalThis as PartyGlobal).__party = { ...this.state };
+    private showDiceFace(face: number): void {
+        this.dice.spriteFrame = this.sprites[DICE_FACE_SPRITES[face - 1]];
+    }
+
+    private hopTokenTo(point: GridPoint): Promise<void> {
+        const target = this.toVec3(point, PAWN_OFFSET_Y);
+        const apex = new Vec3((this.token.position.x + target.x) / 2, Math.max(this.token.position.y, target.y) + 24, 0);
+        return new Promise((resolve) => {
+            tween(this.token)
+                .to(STEP_SECONDS / 2, { position: apex }, { easing: 'quadOut' })
+                .to(STEP_SECONDS / 2, { position: target }, { easing: 'quadIn' })
+                .call(() => resolve())
+                .start();
+        });
     }
 
     private createChild(parent: Node, name: string, position: Vec3): Node {
@@ -114,6 +141,14 @@ export class GameManager extends Component {
         return node;
     }
 
+    private createSprite(node: Node, frame: SpriteFrame, width: number, height: number): Sprite {
+        const sprite = node.addComponent(Sprite);
+        sprite.sizeMode = Sprite.SizeMode.CUSTOM;
+        sprite.spriteFrame = frame;
+        node.getComponent(UITransform)!.setContentSize(width, height);
+        return sprite;
+    }
+
     private createLabel(parent: Node, text: string, fontSize: number, color: Color, position: Vec3): Label {
         const label = this.createChild(parent, 'Label', position).addComponent(Label);
         label.string = text;
@@ -123,15 +158,15 @@ export class GameManager extends Component {
         return label;
     }
 
-    private drawRoundRect(node: Node, width: number, height: number, color: Color): void {
+    private drawRoundRect(node: Node, width: number, height: number, radius: number, color: Color): void {
         node.getComponent(UITransform)!.setContentSize(width, height);
         const graphics = node.addComponent(Graphics);
         graphics.fillColor = color;
-        graphics.roundRect(-width / 2, -height / 2, width, height, 16);
+        graphics.roundRect(-width / 2, -height / 2, width, height, radius);
         graphics.fill();
     }
 
-    private toVec3(point: GridPoint): Vec3 {
-        return new Vec3(point.x, point.y, 0);
+    private toVec3(point: GridPoint, offsetY: number): Vec3 {
+        return new Vec3(point.x, point.y + offsetY, 0);
     }
 }
