@@ -1,0 +1,8 @@
+The following files are dedicated to the public domain under CC0 1.0
+(https://creativecommons.org/publicdomain/zero/1.0/) and were converted to mono mp3:
+
+baa.mp3   "Sheep Baa" by AntumDeluge - https://opengameart.org/content/sheep-baa
+bgm.mp3   "Flowerbed Fields [Loop]" by Zane Little Music - https://opengameart.org/content/flowerbed-fields-loop
+
+howl.mp3 is a 2.5 s excerpt (from 3.5 s) of "Wolf howls.ogg", a public domain recording on
+Wikimedia Commons - https://commons.wikimedia.org/wiki/File:Wolf_howls.ogg

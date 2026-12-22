@@ -9,6 +9,10 @@ export interface ButtonSprites {
 /** Scale of 9-sliced Pixel UI panels and buttons (48px source art). */
 export const PANEL_ART_SCALE = 2;
 
+/** Rest label position on a raised button face, and how far the face sinks in the pressed sprite (3 art px). */
+const BUTTON_LABEL_REST = new Vec3(0, 4, 0);
+const BUTTON_LABEL_PRESSED = new Vec3(0, 4 - 3 * PANEL_ART_SCALE, 0);
+
 /** Dark outline colour shared by the Kenney tiny packs, used for text on light panels. */
 export const PIXEL_INK = new Color(63, 38, 49);
 
@@ -72,6 +76,12 @@ export function createButton(
     button.hoverSprite = sprites.normal;
     button.pressedSprite = sprites.pressed;
     button.disabledSprite = sprites.disabled;
-    const label = createLabel(node, font, text, fontSize, PIXEL_INK, new Vec3(0, 4, 0));
+    const label = createLabel(node, font, text, fontSize, PIXEL_INK, BUTTON_LABEL_REST);
+    node.on(Node.EventType.TOUCH_START, () => {
+        if (button.interactable) label.node.setPosition(BUTTON_LABEL_PRESSED);
+    });
+    const release = () => label.node.setPosition(BUTTON_LABEL_REST);
+    node.on(Node.EventType.TOUCH_END, release);
+    node.on(Node.EventType.TOUCH_CANCEL, release);
     return { button, label };
 }

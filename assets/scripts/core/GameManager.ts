@@ -1,4 +1,4 @@
-import { _decorator, AudioSource, BlockInputEvents, Button, Color, Component, director, EventTouch, Graphics, Label, Node, profiler, Quat, SpriteFrame, Texture2D, TTFFont, tween, Tween, UIOpacity, UITransform, Vec2, Vec3 } from 'cc';
+import { _decorator, AudioSource, BlockInputEvents, Button, Color, Component, director, EventTouch, Graphics, Label, Node, Quat, SpriteFrame, Texture2D, TTFFont, tween, Tween, UIOpacity, UITransform, Vec2, Vec3 } from 'cc';
 import { rollDie } from '../board/dice';
 import { DIE_TEXTURE_SIZE, faceUpOrientation, renderDie, tumbleOrientation } from '../board/diceRender';
 import {
@@ -7,8 +7,9 @@ import {
 } from '../escape/escapeRules';
 import { LEVEL_1_ROWS } from '../escape/levels';
 import { ButtonSprites, createArtSprite, createButton, createChild, createLabel, createSlicedPanel, PixelButton, PIXEL_INK } from '../ui/nodeFactory';
+import { DouyinSidebar, douyinSidebar } from '../platform/douyinSidebar';
 import { loadPixelFont } from '../ui/pixelFont';
-import { loadSfx, SfxClips, SfxName } from '../ui/sfx';
+import { loadBackgroundMusic, loadSfx, SfxClips, SfxName } from '../ui/sfx';
 import { loadUiSprites, UiSpriteName, UiSprites } from '../ui/uiSprites';
 
 const { ccclass } = _decorator;
@@ -24,6 +25,9 @@ const DICE_SCALE = 3;
 const DICE_HOP = 40;
 const DICE_ROLL_SECONDS = 0.9;
 const DICE_MIN_SPIN = Math.PI * 4;
+const MUSIC_VOLUME = 0.35;
+const SIDEBAR_ENTRY_POSITION = new Vec3(-268, 612, 0);
+const SIDEBAR_DASH_REWARD = 1;
 const HIGHLIGHT_COLOR = new Color(255, 214, 0);
 const DANGER_COLOR = new Color(255, 96, 96);
 const TEXT_LIGHT = Color.WHITE;
@@ -75,13 +79,20 @@ export class GameManager extends Component {
     private pendingChoice: PendingChoice | null = null;
 
     start(): void {
-        profiler.hideStats();
         void this.init();
     }
 
     private async init(): Promise<void> {
-        [this.sprites, this.font, this.sfx] = await Promise.all([loadUiSprites(), loadPixelFont(), loadSfx()]);
+        const [sprites, font, sfx, music] = await Promise.all([loadUiSprites(), loadPixelFont(), loadSfx(), loadBackgroundMusic()]);
+        this.sprites = sprites;
+        this.font = font;
+        this.sfx = sfx;
         this.audio = this.node.addComponent(AudioSource);
+        const musicSource = createChild(this.node, 'Music', Vec3.ZERO.clone()).addComponent(AudioSource);
+        musicSource.clip = music;
+        musicSource.loop = true;
+        musicSource.volume = MUSIC_VOLUME;
+        musicSource.play();
         this.level = parseLevel(LEVEL_1_ROWS);
         this.sheep = this.level.sheepStart;
         this.wolf = this.level.wolfDen;
@@ -92,6 +103,7 @@ export class GameManager extends Component {
         this.buildMap();
         this.buildControls();
         this.enterReady();
+        await this.buildSidebarEntry();
     }
 
     private buildHud(): void {
@@ -150,11 +162,11 @@ export class GameManager extends Component {
         this.diceNode.on(Node.EventType.TOUCH_END, this.onDiceTapped, this);
 
         const buttonSprites: ButtonSprites = { normal: this.sprites.button, pressed: this.sprites.button_pressed, disabled: this.sprites.button_disabled };
-        this.goButton = createButton(this.node, 'GoButton', new Vec3(130, -460, 0), buttonSprites, this.font, '出发', 36, 320, 96);
+        this.goButton = createButton(this.node, 'GoButton', new Vec3(130, -460, 0), buttonSprites, this.font, '出发', 36, 240, 80);
         this.goButton.button.node.on(Button.EventType.CLICK, this.onGoTapped, this);
 
         SKILL_ORDER.forEach((skill, index) => {
-            const skillButton = createButton(this.node, `Skill_${skill}`, new Vec3(-240 + index * 240, -600, 0), buttonSprites, this.font, '', 24, 208, 72);
+            const skillButton = createButton(this.node, `Skill_${skill}`, new Vec3(-240 + index * 240, -600, 0), buttonSprites, this.font, '', 24, 168, 60);
             skillButton.button.node.on(Button.EventType.CLICK, () => this.onSkillTapped(skill), this);
             this.skillButtons.set(skill, skillButton);
         });
@@ -254,6 +266,7 @@ export class GameManager extends Component {
         let stepsLeft = this.currentSteps();
         this.bonusSteps = 0;
         console.log('[escape] turn', JSON.stringify({ turn: this.turn, roll: this.roll, steps: stepsLeft, sheep: this.sheep, wolf: this.wolf }));
+        this.playSfx('baa');
 
         while (stepsLeft > 0) {
             const options = sheepOptions(this.level, this.sheep, this.sheepPrevious, stepsLeft, this.wolf);
@@ -313,7 +326,9 @@ export class GameManager extends Component {
             await this.delay(PAUSE_SECONDS);
             return;
         }
-        for (const cell of wolfPath(this.level, this.wolf, this.sheep, WOLF_STEPS_PER_TURN, this.trapCell)) {
+        const path = wolfPath(this.level, this.wolf, this.sheep, WOLF_STEPS_PER_TURN, this.trapCell);
+        if (path.length > 0) this.playSfx('howl');
+        for (const cell of path) {
             await this.hop(this.wolfNode, this.wolf, cell, false);
             this.wolf = cell;
         }
@@ -397,7 +412,18 @@ export class GameManager extends Component {
         console.log('[escape] game over', JSON.stringify({ escaped, turn: this.turn, lives: this.lives }));
         this.playSfx(escaped ? 'win' : 'lose');
 
-        const overlay = createChild(this.node, 'ResultOverlay', Vec3.ZERO.clone());
+        const detail = escaped ? `用了 ${this.turn} 回合，剩 ${this.lives} 条命` : '试试躲草丛、翻栅栏和陷阱';
+        const { panel } = this.createModal('ResultOverlay', escaped ? '回到羊圈了！' : '被狼抓住了', detail);
+        const again = createButton(panel, 'AgainButton', new Vec3(0, -90, 0), this.buttonSprites(), this.font, '再来一局', 36, 320, 96);
+        again.button.node.on(Button.EventType.CLICK, () => {
+            this.playSfx('click');
+            director.loadScene(director.getScene()!.name);
+        }, this);
+    }
+
+    /** Dimmed full-screen overlay that blocks input, with a titled panel for the caller's buttons. */
+    private createModal(name: string, title: string, detail: string): { overlay: Node; panel: Node } {
+        const overlay = createChild(this.node, name, Vec3.ZERO.clone());
         overlay.getComponent(UITransform)!.setContentSize(750, 1334);
         overlay.addComponent(BlockInputEvents);
         const shade = overlay.addComponent(Graphics);
@@ -407,14 +433,48 @@ export class GameManager extends Component {
 
         const panel = createChild(overlay, 'Panel', new Vec3(0, 60, 0));
         createSlicedPanel(panel, this.sprites.panel_status, 560, 360);
-        createLabel(panel, this.font, escaped ? '回到羊圈了！' : '被狼抓住了', 48, PIXEL_INK, new Vec3(0, 90, 0));
-        const detail = escaped ? `用了 ${this.turn} 回合，剩 ${this.lives} 条命` : '试试躲草丛、翻栅栏和陷阱';
+        createLabel(panel, this.font, title, 48, PIXEL_INK, new Vec3(0, 90, 0));
         createLabel(panel, this.font, detail, 24, PIXEL_INK, new Vec3(0, 20, 0));
-        const buttonSprites: ButtonSprites = { normal: this.sprites.button, pressed: this.sprites.button_pressed, disabled: this.sprites.button_disabled };
-        const again = createButton(panel, 'AgainButton', new Vec3(0, -90, 0), buttonSprites, this.font, '再来一局', 36, 320, 96);
-        again.button.node.on(Button.EventType.CLICK, () => {
+        return { overlay, panel };
+    }
+
+    private buttonSprites(): ButtonSprites {
+        return { normal: this.sprites.button, pressed: this.sprites.button_pressed, disabled: this.sprites.button_disabled };
+    }
+
+    /** Shows the 「侧边栏有礼」 entry when the Douyin host supports the sidebar and the reward is unclaimed. */
+    private async buildSidebarEntry(): Promise<void> {
+        if (!douyinSidebar || douyinSidebar.isRewardClaimed() || !(await douyinSidebar.isSupported())) return;
+        const entry = createButton(this.node, 'SidebarEntry', SIDEBAR_ENTRY_POSITION, this.buttonSprites(), this.font, '侧边栏有礼', 24, 176, 64);
+        entry.button.node.on(Button.EventType.CLICK, () => {
             this.playSfx('click');
-            director.loadScene(director.getScene()!.name);
+            this.showSidebarModal(douyinSidebar!, entry.button.node);
+        }, this);
+    }
+
+    private showSidebarModal(sidebar: DouyinSidebar, entry: Node): void {
+        const claimable = sidebar.canClaimReward();
+        const detail = claimable ? `从侧边栏进入，奖励：冲刺 +${SIDEBAR_DASH_REWARD}` : `从抖音首页侧边栏进入可领：冲刺 +${SIDEBAR_DASH_REWARD}`;
+        const { overlay, panel } = this.createModal('SidebarOverlay', '侧边栏有礼', detail);
+        const action = createButton(panel, 'SidebarAction', new Vec3(-120, -90, 0), this.buttonSprites(), this.font, claimable ? '领取' : '去侧边栏', 30, 224, 88);
+        const close = createButton(panel, 'SidebarClose', new Vec3(130, -90, 0), this.buttonSprites(), this.font, '关闭', 30, 176, 88);
+        close.button.node.on(Button.EventType.CLICK, () => {
+            this.playSfx('click');
+            overlay.destroy();
+        }, this);
+        action.button.node.on(Button.EventType.CLICK, () => {
+            overlay.destroy();
+            if (!claimable) {
+                this.playSfx('click');
+                void sidebar.openSidebar();
+                return;
+            }
+            sidebar.claimReward();
+            this.skillUses = { ...this.skillUses, dash: this.skillUses.dash + SIDEBAR_DASH_REWARD };
+            this.refreshControls();
+            this.playSfx('carrot');
+            this.statusLabel.string = `领到侧边栏奖励：冲刺 +${SIDEBAR_DASH_REWARD}`;
+            entry.destroy();
         }, this);
     }
 

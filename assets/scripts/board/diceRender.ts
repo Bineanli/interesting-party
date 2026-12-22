@@ -1,10 +1,11 @@
 import { Quat, Vec3 } from 'cc';
 
 /**
- * Software-rendered pixel die: ray-casts a rotated cube into a small RGBA buffer
+ * Software-rendered pixel die: ray-marches a rotated rounded cube into a small RGBA buffer
  * (row 0 = top) that is shown with nearest filtering, so the die really tumbles in 3D
- * while staying pixel art. The cube has half extent 1 in local space and its faces show
- * +z=1, -z=6, +x=3, -x=4, +y=2, -y=5; the camera looks down -z.
+ * while staying pixel art. The cube has half extent 1 in local space with edges rounded by
+ * `CORNER_RADIUS`, and its faces show +z=1, -z=6, +x=3, -x=4, +y=2, -y=5; the camera looks down -z.
+ * Only the silhouette gets a dark outline; faces blend into each other through the shaded bevels.
  */
 
 export const DIE_TEXTURE_SIZE = 40;
@@ -13,20 +14,17 @@ type Rgb = readonly [number, number, number];
 type Axis = 0 | 1 | 2;
 type PipLayout = readonly (readonly [number, number])[];
 
-interface CubeHit {
-    readonly axis: Axis;
-    readonly sign: 1 | -1;
-    readonly point: Vec3;
-}
-
 const CUBE_HALF_PIXELS = 12;
-const EDGE_LIMIT = 0.84;
-const PIP_RADIUS = 0.22;
-const ONE_PIP_RADIUS = 0.3;
-const SHADE_STEPS = 3;
-const AMBIENT = 0.55;
+const CORNER_RADIUS = 0.28;
+const PIP_RADIUS = 0.2;
+const ONE_PIP_RADIUS = 0.28;
+const SHADE_STEPS = 5;
+const AMBIENT = 0.5;
 const LIGHT_DIRECTION = Vec3.normalize(new Vec3(), new Vec3(-0.45, 0.6, 0.66));
 const RAY_START_Z = 4;
+const MARCH_STEPS = 48;
+const HIT_EPSILON = 1e-3;
+const MAX_RAY_LENGTH = 8;
 
 const BODY_COLOR: Rgb = [250, 246, 236];
 const OUTLINE_COLOR: Rgb = [63, 38, 49];
@@ -83,6 +81,7 @@ export function tumbleOrientation(axis: Vec3, angle: number, rest: Quat, progres
 export function renderDie(orientation: Quat): Uint8Array {
     const size = DIE_TEXTURE_SIZE;
     const pixels = new Uint8Array(size * size * 4);
+    const covered = new Uint8Array(size * size);
     const inverse = Quat.invert(new Quat(), orientation);
     const localDirection = Vec3.transformQuat(new Vec3(), new Vec3(0, 0, -1), inverse);
 
@@ -93,59 +92,83 @@ export function renderDie(orientation: Quat): Uint8Array {
                 (size / 2 - row - 0.5) / CUBE_HALF_PIXELS,
                 RAY_START_Z,
             );
-            const hit = intersectUnitCube(Vec3.transformQuat(new Vec3(), worldOrigin, inverse), localDirection);
-            if (!hit) continue;
-            const [r, g, b] = shadeHit(hit, orientation);
+            const point = marchRoundedCube(Vec3.transformQuat(new Vec3(), worldOrigin, inverse), localDirection);
+            if (!point) continue;
+            const [r, g, b] = shadePoint(point, orientation);
             const offset = (row * size + col) * 4;
             pixels[offset] = r;
             pixels[offset + 1] = g;
             pixels[offset + 2] = b;
             pixels[offset + 3] = 255;
+            covered[row * size + col] = 1;
         }
     }
-    return pixels;
+    return outlineSilhouette(pixels, covered, size);
 }
 
-function intersectUnitCube(origin: Vec3, direction: Vec3): CubeHit | null {
-    const o = [origin.x, origin.y, origin.z];
-    const d = [direction.x, direction.y, direction.z];
-    let near = -Infinity;
-    let far = Infinity;
-    let nearAxis: Axis = 0;
+/** Signed distance from (x, y, z) to the rounded cube. */
+function roundedCubeDistance(x: number, y: number, z: number): number {
+    const core = 1 - CORNER_RADIUS;
+    const qx = Math.max(Math.abs(x) - core, 0);
+    const qy = Math.max(Math.abs(y) - core, 0);
+    const qz = Math.max(Math.abs(z) - core, 0);
+    const inside = Math.min(Math.max(Math.abs(x) - core, Math.abs(y) - core, Math.abs(z) - core), 0);
+    return Math.sqrt(qx * qx + qy * qy + qz * qz) + inside - CORNER_RADIUS;
+}
 
-    for (const axis of [0, 1, 2] as const) {
-        if (Math.abs(d[axis]) < 1e-9) {
-            if (Math.abs(o[axis]) > 1) return null;
-            continue;
-        }
-        const t1 = (-1 - o[axis]) / d[axis];
-        const t2 = (1 - o[axis]) / d[axis];
-        const entry = Math.min(t1, t2);
-        if (entry > near) {
-            near = entry;
-            nearAxis = axis;
-        }
-        far = Math.min(far, Math.max(t1, t2));
+function marchRoundedCube(origin: Vec3, direction: Vec3): Vec3 | null {
+    let travelled = 0;
+    for (let step = 0; step < MARCH_STEPS && travelled < MAX_RAY_LENGTH; step++) {
+        const x = origin.x + direction.x * travelled;
+        const y = origin.y + direction.y * travelled;
+        const z = origin.z + direction.z * travelled;
+        const distance = roundedCubeDistance(x, y, z);
+        if (distance < HIT_EPSILON) return new Vec3(x, y, z);
+        travelled += distance;
     }
-    if (near > far || far < 0) return null;
-
-    const point = Vec3.scaleAndAdd(new Vec3(), origin, direction, near);
-    return { axis: nearAxis, sign: d[nearAxis] > 0 ? -1 : 1, point };
+    return null;
 }
 
-function shadeHit(hit: CubeHit, orientation: Quat): Rgb {
-    const coords = [hit.point.x, hit.point.y, hit.point.z];
-    const [a, b] = coords.filter((_, index) => index !== hit.axis);
-    if (Math.max(Math.abs(a), Math.abs(b)) > EDGE_LIMIT) return OUTLINE_COLOR;
+/** Outward normal of the rounded cube at a surface point. */
+function roundedCubeNormal(point: Vec3): Vec3 {
+    const core = 1 - CORNER_RADIUS;
+    const offset = new Vec3(
+        Math.sign(point.x) * Math.max(Math.abs(point.x) - core, 0),
+        Math.sign(point.y) * Math.max(Math.abs(point.y) - core, 0),
+        Math.sign(point.z) * Math.max(Math.abs(point.z) - core, 0),
+    );
+    return Vec3.normalize(new Vec3(), offset);
+}
 
-    const face = FACE_VALUES[hit.axis][hit.sign > 0 ? 0 : 1];
+function shadePoint(point: Vec3, orientation: Quat): Rgb {
+    const coords = [point.x, point.y, point.z];
+    const axis = [0, 1, 2].reduce((best, index) => (Math.abs(coords[index]) > Math.abs(coords[best]) ? index : best), 0) as Axis;
+    const [a, b] = coords.filter((_, index) => index !== axis);
+    const face = FACE_VALUES[axis][coords[axis] > 0 ? 0 : 1];
     const pipRadius = face === 1 ? ONE_PIP_RADIUS : PIP_RADIUS;
     const onPip = PIP_LAYOUTS[face].some(([pa, pb]) => (a - pa) ** 2 + (b - pb) ** 2 < pipRadius ** 2);
     const base = onPip ? (face === 1 ? ONE_PIP_COLOR : PIP_COLOR) : BODY_COLOR;
 
-    const localNormal = new Vec3(hit.axis === 0 ? hit.sign : 0, hit.axis === 1 ? hit.sign : 0, hit.axis === 2 ? hit.sign : 0);
-    const worldNormal = Vec3.transformQuat(new Vec3(), localNormal, orientation);
+    const worldNormal = Vec3.transformQuat(new Vec3(), roundedCubeNormal(point), orientation);
     const lambert = Math.max(0, Vec3.dot(worldNormal, LIGHT_DIRECTION));
     const light = AMBIENT + (1 - AMBIENT) * Math.ceil(lambert * SHADE_STEPS) / SHADE_STEPS;
     return [Math.round(base[0] * light), Math.round(base[1] * light), Math.round(base[2] * light)];
+}
+
+/** Paints covered pixels that border an uncovered pixel with the outline colour. */
+function outlineSilhouette(pixels: Uint8Array, covered: Uint8Array, size: number): Uint8Array {
+    const outlined = pixels.slice();
+    const isCovered = (row: number, col: number): boolean =>
+        row >= 0 && row < size && col >= 0 && col < size && covered[row * size + col] === 1;
+    for (let row = 0; row < size; row++) {
+        for (let col = 0; col < size; col++) {
+            if (!isCovered(row, col)) continue;
+            if (isCovered(row - 1, col) && isCovered(row + 1, col) && isCovered(row, col - 1) && isCovered(row, col + 1)) continue;
+            const offset = (row * size + col) * 4;
+            outlined[offset] = OUTLINE_COLOR[0];
+            outlined[offset + 1] = OUTLINE_COLOR[1];
+            outlined[offset + 2] = OUTLINE_COLOR[2];
+        }
+    }
+    return outlined;
 }
